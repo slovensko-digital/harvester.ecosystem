@@ -8,9 +8,11 @@ module HarvesterUtils
 
     DownloadError = Class.new(StandardError)
     NoCSVError = Class.new(StandardError)
+    MAX_ATTEMPTS = 3
+    RETRY_DELAY = 1
 
     def self.url_exists?(url)
-      status = Faraday.head(url).status
+      status = with_retries { Faraday.head(url).status }
       if status == 200
         true
       elsif status == 404
@@ -19,6 +21,19 @@ module HarvesterUtils
         raise DownloadError, "Given url: '#{url}' returned status status: #{status}"
       end
     end
+
+    def self.with_retries
+      attempts = 0
+      begin
+        attempts += 1
+        yield
+      rescue Faraday::ConnectionFailed
+        raise if attempts >= MAX_ATTEMPTS
+        sleep(RETRY_DELAY * attempts)
+        retry
+      end
+    end
+    private_class_method :with_retries
 
     def self.download_file(url)
       conn = Faraday.new(request: { timeout: 300 }) do |f|
