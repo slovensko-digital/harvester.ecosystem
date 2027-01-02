@@ -8,9 +8,13 @@ module HarvesterUtils
 
     DownloadError = Class.new(StandardError)
     NoCSVError = Class.new(StandardError)
+    MAX_ATTEMPTS = 3
+    RETRY_DELAY = 1
+
+    TOO_MANY_REQUESTS = 429
 
     def self.url_exists?(url)
-      status = Faraday.head(url).status
+      status = with_rate_limit_retry { Faraday.head(url) }.status
       if status == 200
         true
       elsif status == 404
@@ -20,12 +24,30 @@ module HarvesterUtils
       end
     end
 
+    def self.with_rate_limit_retry
+      attempts = 0
+      loop do
+        attempts += 1
+        response = yield
+        return response unless response.status == TOO_MANY_REQUESTS && attempts < MAX_ATTEMPTS
+
+        sleep(retry_delay(response, attempts))
+      end
+    end
+    private_class_method :with_rate_limit_retry
+
+    def self.retry_delay(response, attempts)
+      retry_after = Integer(response.headers['Retry-After'], exception: false)
+      retry_after && retry_after >= 0 ? retry_after : RETRY_DELAY * attempts
+    end
+    private_class_method :retry_delay
+
     def self.download_file(url)
       conn = Faraday.new(request: { timeout: 300 }) do |f|
         f.response :follow_redirects
         f.adapter Faraday.default_adapter
       end
-      response = conn.get(url)
+      response = with_rate_limit_retry { conn.get(url) }
 
       raise DownloadError, "Unexpected response status: #{response.status} for url: #{url}" if response.status != 200
 
@@ -50,13 +72,13 @@ module HarvesterUtils
     end
 
     def self.download(url)
-      response = Faraday.get(url)
+      response = with_rate_limit_retry { Faraday.get(url) }
       raise DownloadError, "Unexpected response status: #{response.status} for url: #{url}" if response.status != 200
       response.body
     end
 
     def self.get(url)
-      Faraday.get(url)
+      with_rate_limit_retry { Faraday.get(url) }
     end
   end
 end
